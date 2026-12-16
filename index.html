@@ -59,9 +59,9 @@
   .avatar {
     width: 64px; height: 64px; border-radius: 50%; overflow: hidden; flex: 0 0 auto;
     border: 1px solid var(--line); background: var(--bg); display: grid; place-items: center;
-    font-weight: 700; font-size: 22px; color: var(--accent);
+    font-weight: 700; font-size: 22px; color: var(--accent); position: relative;
   }
-  .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
   .head h2 { font-size: 20px; letter-spacing: -0.01em; line-height: 1.2; }
   .login { color: var(--muted); font-size: 14px; margin-top: 3px; }
   .bio { color: var(--muted); font-size: 15px; margin-top: 18px; line-height: 1.55; }
@@ -121,7 +121,8 @@
 <script>
 (function () {
   var API = 'https://api.github.com';
-  var PALETTE = ['#8b7bff', '#4fd1c5', '#ffb454', '#ff7b9c', '#7bd88f'];
+  var PALETTE = ['#8b7bff', '#4fd1c5', '#ffb454', '#ff7b9c'];
+  var CACHE_MS = 15 * 60 * 1000;
   var form = document.getElementById('form');
   var input = document.getElementById('user');
   var msgEl = document.getElementById('msg');
@@ -146,10 +147,19 @@
   }
 
   function num(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(n >= 10000000 ? 0 : 1).replace(/\.0$/, '') + 'm';
     if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'k';
     return String(n);
   }
 
+  function plural(n, one, many) { return n === 1 ? one : many; }
+
+  function initialsOf(name) {
+    return (name || '?').trim().split(/\s+/).map(function (w) { return w[0]; }).slice(0, 2).join('').toUpperCase();
+  }
+
+  // top languages by repository size; whole-number shares that add up to 100
   function languages(repos) {
     var totals = {};
     repos.forEach(function (r) {
@@ -157,19 +167,27 @@
     });
     var entries = Object.keys(totals).map(function (k) { return [k, totals[k]]; });
     entries.sort(function (a, b) { return b[1] - a[1]; });
-    entries = entries.slice(0, 4);
-    var sum = entries.reduce(function (s, e) { return s + e[1]; }, 0) || 1;
-    return entries.map(function (e, i) {
-      return { name: e[0], pct: Math.round((e[1] / sum) * 100), color: PALETTE[i % PALETTE.length] };
+    var top = entries.slice(0, 4);
+    var sum = top.reduce(function (s, e) { return s + e[1]; }, 0) || 1;
+    var exact = top.map(function (e) { return (e[1] / sum) * 100; });
+    var pcts = exact.map(Math.floor);
+    var missing = 100 - pcts.reduce(function (s, v) { return s + v; }, 0);
+    var byFraction = exact.map(function (v, i) { return { i: i, f: v - Math.floor(v) }; })
+      .sort(function (a, b) { return b.f - a.f; });
+    for (var k = 0; k < missing && byFraction.length; k++) pcts[byFraction[k % byFraction.length].i]++;
+    return top.map(function (e, i) {
+      return { name: e[0], pct: pcts[i], color: PALETTE[i % PALETTE.length] };
     });
   }
 
-  function render(u, repos) {
+  function render(u, repos, note) {
     var stars = repos.reduce(function (s, r) { return s + (r.stargazers_count || 0); }, 0);
     var langs = languages(repos);
     var name = u.name || u.login;
-    var initials = (name || '?').trim().split(/\s+/).map(function (w) { return w[0]; }).slice(0, 2).join('').toUpperCase();
+    var initials = initialsOf(name);
     var bio = u.bio ? String(u.bio).slice(0, 160) : 'No bio yet.';
+    var reposCount = u.public_repos || 0;
+    var followers = u.followers || 0;
 
     var barHtml = langs.map(function (l) {
       return '<i style="width:' + l.pct + '%;background:' + l.color + '"></i>';
@@ -182,15 +200,16 @@
       '<article class="card">' +
         '<div class="head">' +
           '<div class="avatar">' +
-            (u.avatar_url ? '<img alt="" src="' + esc(u.avatar_url) + '" onerror="this.remove()" />' : esc(initials)) +
+            '<span>' + esc(initials) + '</span>' +
+            (u.avatar_url ? '<img alt="" src="' + esc(u.avatar_url) + '" onerror="this.remove()" />' : '') +
           '</div>' +
           '<div><h2>' + esc(name) + '</h2><p class="login">@' + esc(u.login) + (u.location ? ' · ' + esc(u.location) : '') + '</p></div>' +
         '</div>' +
         '<p class="bio">' + esc(bio) + '</p>' +
         '<div class="stats">' +
-          '<div class="stat"><b>' + num(u.public_repos || 0) + '</b><span>repos</span></div>' +
-          '<div class="stat"><b>' + num(u.followers || 0) + '</b><span>followers</span></div>' +
-          '<div class="stat"><b>' + num(stars) + '</b><span>stars</span></div>' +
+          '<div class="stat"><b>' + num(reposCount) + '</b><span>' + plural(reposCount, 'repo', 'repos') + '</span></div>' +
+          '<div class="stat"><b>' + num(followers) + '</b><span>' + plural(followers, 'follower', 'followers') + '</span></div>' +
+          '<div class="stat"><b>' + num(stars) + '</b><span>' + plural(stars, 'star', 'stars') + '</span></div>' +
         '</div>' +
         (langs.length ? '<div class="langs"><div class="bar">' + barHtml + '</div><ul class="legend">' + legendHtml + '</ul></div>' : '') +
         '<div class="foot"><a href="' + esc(u.html_url) + '" target="_blank" rel="noopener">github.com/' + esc(u.login) + '</a><span>gitcard</span></div>' +
@@ -199,7 +218,7 @@
     current = { u: u, stars: stars, langs: langs, name: name };
     tweet.href = 'https://x.com/intent/tweet?text=' + encodeURIComponent(name + ' on GitHub') + '&url=' + encodeURIComponent(location.href.split('?')[0] + '?u=' + u.login);
     profile.href = u.html_url;
-    msgEl.textContent = '';
+    msgEl.textContent = note || '';
     msgEl.className = '';
     stage.hidden = false;
   }
@@ -208,7 +227,8 @@
     var c = current, u = c.u;
     var w = 760, h = 300;
     var esc2 = function (s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
-    var bio = u.bio ? String(u.bio).slice(0, 110) : 'No bio yet.';
+    var bioText = u.bio ? String(u.bio) : 'No bio yet.';
+    var bio = bioText.length > 110 ? bioText.slice(0, 109) + '\u2026' : bioText;
     var x = 40, y = 92;
     var barW = 0;
     var bars = c.langs.map(function (l, i) {
@@ -227,7 +247,7 @@
       '<rect width="' + w + '" height="' + h + '" rx="18" fill="url(#g)"/>' +
       '<rect width="' + w + '" height="4" rx="2" fill="url(#a)"/>' +
       '<circle cx="' + (x + 24) + '" cy="52" r="24" fill="#1d1d2b" stroke="#8b7bff" stroke-width="1"/>' +
-      '<text x="' + (x + 24) + '" y="58" fill="#8b7bff" font-size="17" font-weight="bold" font-family="sans-serif" text-anchor="middle">' + esc2((c.name || '?').slice(0, 2).toUpperCase()) + '</text>' +
+      '<text x="' + (x + 24) + '" y="58" fill="#8b7bff" font-size="17" font-weight="bold" font-family="sans-serif" text-anchor="middle">' + esc2(initialsOf(c.name)) + '</text>' +
       '<text x="' + (x + 62) + '" y="48" fill="#f2f2fa" font-size="21" font-weight="bold" font-family="sans-serif">' + esc2(c.name) + '</text>' +
       '<text x="' + (x + 62) + '" y="70" fill="#8d8da2" font-size="14" font-family="monospace">@' + esc2(u.login) + '</text>' +
       '<text x="' + x + '" y="' + y + '" fill="#b9b9cc" font-size="14" font-family="sans-serif">' + esc2(bio) + '</text>' +
@@ -250,22 +270,63 @@
     load(name);
   });
 
+  function readCache(key) {
+    try {
+      var raw = localStorage.getItem('gitcard-cache:' + key);
+      if (!raw) return null;
+      var v = JSON.parse(raw);
+      return v && v.u ? v : null;
+    } catch (e) { return null; }
+  }
+
+  function writeCache(key, value) {
+    try { localStorage.setItem('gitcard-cache:' + key, JSON.stringify(value)); } catch (e) {}
+  }
+
   function load(name) {
+    var key = name.toLowerCase();
+    var cached = readCache(key);
+    if (cached && Date.now() - cached.t < CACHE_MS) {
+      render(cached.u, cached.repos || [], '');
+      try { history.replaceState(null, '', location.pathname + '?u=' + encodeURIComponent(cached.u.login)); } catch (e) {}
+      return;
+    }
+
     msgEl.className = '';
-    msgEl.textContent = 'fetching @' + name + '…';
-    fetch(API + '/users/' + encodeURIComponent(name), { headers: { Accept: 'application/vnd.github+json' } })
+    msgEl.textContent = 'fetching @' + name + '\u2026';
+    stage.hidden = true;
+    var headers = { Accept: 'application/vnd.github+json' };
+
+    fetch(API + '/users/' + encodeURIComponent(name), { headers: headers })
       .then(function (res) {
         if (res.status === 404) throw new Error('No GitHub account called @' + name + '.');
-        if (res.status === 403) throw new Error('GitHub is rate limiting right now — wait a few minutes and try again.');
+        if (res.status === 403) throw new Error('RATE');
         if (!res.ok) throw new Error('GitHub answered with ' + res.status + '.');
         return res.json();
       })
       .then(function (u) {
-        return fetch(API + '/users/' + encodeURIComponent(name) + '/repos?per_page=100&sort=updated', { headers: { Accept: 'application/vnd.github+json' } })
-          .then(function (r) { return r.ok ? r.json() : []; })
-          .then(function (repos) { render(u, Array.isArray(repos) ? repos : []); });
+        return fetch(API + '/users/' + encodeURIComponent(name) + '/repos?per_page=100&sort=updated', { headers: headers })
+          .then(function (r) {
+            if (!r.ok) return { u: u, repos: null };
+            return r.json().then(function (list) { return { u: u, repos: Array.isArray(list) ? list : [] }; });
+          })
+          .catch(function () { return { u: u, repos: null }; });
       })
-      .catch(function (err) { fail(err.message || 'Something went wrong.'); });
+      .then(function (out) {
+        var complete = out.repos !== null;
+        var note = complete ? '' : 'GitHub would not give the repository list just now (rate limit), so there are no languages in this card. The rest is correct.';
+        if (complete) writeCache(key, { t: Date.now(), u: out.u, repos: out.repos });
+        render(out.u, out.repos || [], note);
+        try { history.replaceState(null, '', location.pathname + '?u=' + encodeURIComponent(out.u.login)); } catch (e) {}
+      })
+      .catch(function (err) {
+        if (err && err.message === 'RATE') {
+          if (cached) { render(cached.u, cached.repos || [], 'Showing a saved copy: GitHub is rate limiting this network right now.'); return; }
+          fail('GitHub is rate limiting this network right now. Wait a few minutes and try again.');
+          return;
+        }
+        fail(err.message || 'Something went wrong.');
+      });
   }
 
   dl.addEventListener('click', function () {
